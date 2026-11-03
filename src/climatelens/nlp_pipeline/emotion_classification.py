@@ -144,6 +144,7 @@ def emotion_analysis(
 # Pipeline
 # =============================================================================
 
+CHUNK_SIZE = 50_000
 
 def _pick_source_dir(runtime) -> Path:
     """Prefer preprocessed data; fall back to raw with a warning."""
@@ -157,7 +158,7 @@ def _pick_source_dir(runtime) -> Path:
     )
     return runtime.data_dir
 
-
+"""
 def _process_one(
     spec: DatasetSpec,
     models: Dict[str, object],
@@ -165,7 +166,7 @@ def _process_one(
     sample_size: Optional[int] = None,
     seed: int = 42,
 ) -> Optional[pd.DataFrame]:
-    """Load, emotion-classify, and return a single dataset."""
+    # Load, emotion-classify, and return a single dataset.
     df = pd.read_csv(spec.path)
     text_col = (
         spec.cleaned_text_column if spec.cleaned_text_column in df.columns else spec.text_column
@@ -188,7 +189,119 @@ def _process_one(
     except TypeError:
         log.warning("multi-emotion failed for %s, retrying single-label", spec.name)
         return emotion_analysis(df, analyzer, text_col=text_col, multi=False)
+"""
 
+
+def _process_one(
+    spec: DatasetSpec,
+    models: Dict[str, object],
+    *,
+    sample_size: Optional[int] = None,
+    seed: int = 42,
+    chunksize: int = 50_000,
+    output_path: Optional[Path] = None,
+) -> Optional[pd.DataFrame]:
+    """
+    Read, emotion-classify, and optionally write a dataset in chunks.
+
+    When sample_size is specified, a random sample is selected across
+    the complete dataset. Otherwise, every row is processed.
+    """
+    analyzer = choose_emotion_model(spec.emotion_profile, models)
+
+    rng = __import__("random").Random(seed)
+    sampled_chunks = []
+    seen = 0
+    first_chunk = True
+    processed_count = 0
+
+    for chunk in pd.read_csv(spec.path, chunksize=chunksize):
+        text_col = (
+            spec.cleaned_text_column
+            if spec.cleaned_text_column in chunk.columns
+            else spec.text_column
+        )
+
+        if text_col not in chunk.columns:
+            log.warning(
+                "skipping %s: no text column (%r or %r)",
+                spec.name,
+                spec.text_column,
+                spec.cleaned_text_column,
+            )
+            return None
+
+        chunk = chunk.dropna(subset=[text_col])
+        chunk = chunk[chunk[text_col].astype(str).str.strip().ne("")]
+
+        if sample_size is not None:
+            # Reservoir sampling across chunks.
+            for row in chunk.to_dict(orient="records"):
+                seen += 1
+                if len(sampled_chunks) < sample_size:
+                    sampled_chunks.append(row)
+                else:
+                    index = rng.randrange(seen)
+                    if index < sample_size:
+                        sampled_chunks[index] = row
+        else:
+            try:
+                processed = emotion_analysis(
+                    chunk.copy(), analyzer, text_col=text_col, multi=True
+                )
+            except TypeError:
+                log.warning(
+                    "multi-emotion failed for %s, retrying single-label",
+                    spec.name,
+                )
+                processed = emotion_analysis(
+                    chunk.copy(), analyzer, text_col=text_col, multi=False
+                )
+
+            if output_path is not None:
+                processed.to_csv(
+                    output_path,
+                    mode="w" if first_chunk else "a",
+                    header=first_chunk,
+                    index=False,
+                )
+                first_chunk = False
+            else:
+                sampled_chunks.append(processed)
+            processed_count += len(processed)
+
+    if sample_size is not None:
+        if not sampled_chunks:
+            return None
+
+        df = pd.DataFrame(sampled_chunks)
+        text_col = (
+            spec.cleaned_text_column
+            if spec.cleaned_text_column in df.columns
+            else spec.text_column
+        )
+
+        try:
+            return emotion_analysis(
+                df, analyzer, text_col=text_col, multi=True
+            )
+        except TypeError:
+            log.warning(
+                "multi-emotion failed for %s, retrying single-label",
+                spec.name,
+            )
+            return emotion_analysis(
+                df, analyzer, text_col=text_col, multi=False
+            )
+
+    if output_path is not None:
+        log.info("processed %s rows for %s", processed_count, spec.name)
+        return None
+
+    if sampled_chunks:
+        return pd.concat(sampled_chunks, ignore_index=True)
+
+    return None
 
 def run_emotion_pipeline(
     *,
