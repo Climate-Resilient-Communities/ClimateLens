@@ -145,6 +145,7 @@ def emotion_analysis(
 # =============================================================================
 
 CHUNK_SIZE = 50_000
+emotion_counts: Dict[str, int] = {}
 
 def _pick_source_dir(runtime) -> Path:
     """Prefer preprocessed data; fall back to raw with a warning."""
@@ -158,7 +159,7 @@ def _pick_source_dir(runtime) -> Path:
     )
     return runtime.data_dir
 
-"""
+""" # BEFORE IMPLEMENTING CHUNKS
 def _process_one(
     spec: DatasetSpec,
     models: Dict[str, object],
@@ -200,114 +201,180 @@ def _process_one(
     seed: int = 42,
     chunksize: int = 50_000,
     output_path: Optional[Path] = None,
-) -> Optional[pd.DataFrame]:
+) -> tuple[Optional[pd.DataFrame], Dict[str, int]]:
     """
-    Read, emotion-classify, and optionally write a dataset in chunks.
+    Load and emotion-classify a dataset in chunks.
 
-    When sample_size is specified, a random sample is selected across
-    the complete dataset. Otherwise, every row is processed.
+    If sample_size is specified, select a random sample across the
+    entire dataset and return the classified sample.
+
+    If sample_size is None, classify every valid row and write
+    results incrementally to output_path.
+
+    Returns:
+        A tuple containing:
+            - Classified DataFrame (sampled mode) or None (full mode).
+            - Dictionary of emotion label counts.
     """
+    if chunksize <= 0:
+        raise ValueError("chunksize must be greater than zero")
+
+    if sample_size is not None and sample_size <= 0:
+        raise ValueError("sample_size must be greater than zero")
+
     analyzer = choose_emotion_model(spec.emotion_profile, models)
 
     rng = __import__("random").Random(seed)
-    sampled_chunks = []
-    seen = 0
+    sampled_rows = []
+    emotion_counts: Dict[str, int] = {}
+
     first_chunk = True
     processed_count = 0
+    text_col = None
 
     for chunk in pd.read_csv(spec.path, chunksize=chunksize):
-        text_col = (
-            spec.cleaned_text_column
-            if spec.cleaned_text_column in chunk.columns
-            else spec.text_column
-        )
-
-        if text_col not in chunk.columns:
-            log.warning(
-                "skipping %s: no text column (%r or %r)",
-                spec.name,
-                spec.text_column,
-                spec.cleaned_text_column,
+        # Resolve the text column using the dataset registry.
+        if text_col is None:
+            text_col = (
+                spec.cleaned_text_column
+                if spec.cleaned_text_column in chunk.columns
+                else spec.text_column
             )
-            return None
 
+            if text_col not in chunk.columns:
+                log.warning(
+                    "skipping %s: no text column (%r or %r) in %s",
+                    spec.name,
+                    spec.text_column,
+                    spec.cleaned_text_column,
+                    list(chunk.columns),
+                )
+                return None, {}
+
+        # Remove missing and empty text records.
         chunk = chunk.dropna(subset=[text_col])
-        chunk = chunk[chunk[text_col].astype(str).str.strip().ne("")]
+        chunk = chunk[
+            chunk[text_col].astype(str).str.strip().ne("")
+        ]
+
+        if chunk.empty:
+            continue
 
         if sample_size is not None:
-            # Reservoir sampling across chunks.
+            # Reservoir sampling: maintain a random sample across
+            # the complete dataset without loading the full CSV.
             for row in chunk.to_dict(orient="records"):
-                seen += 1
-                if len(sampled_chunks) < sample_size:
-                    sampled_chunks.append(row)
+                processed_count += 1
+
+                if len(sampled_rows) < sample_size:
+                    sampled_rows.append(row)
                 else:
-                    index = rng.randrange(seen)
+                    index = rng.randrange(processed_count)
                     if index < sample_size:
-                        sampled_chunks[index] = row
-        else:
-            try:
-                processed = emotion_analysis(
-                    chunk.copy(), analyzer, text_col=text_col, multi=True
-                )
-            except TypeError:
-                log.warning(
-                    "multi-emotion failed for %s, retrying single-label",
-                    spec.name,
-                )
-                processed = emotion_analysis(
-                    chunk.copy(), analyzer, text_col=text_col, multi=False
-                )
+                        sampled_rows[index] = row
 
-            if output_path is not None:
-                processed.to_csv(
-                    output_path,
-                    mode="w" if first_chunk else "a",
-                    header=first_chunk,
-                    index=False,
-                )
-                first_chunk = False
-            else:
-                sampled_chunks.append(processed)
-            processed_count += len(processed)
+            continue
 
-    if sample_size is not None:
-        if not sampled_chunks:
-            return None
-
-        df = pd.DataFrame(sampled_chunks)
-        text_col = (
-            spec.cleaned_text_column
-            if spec.cleaned_text_column in df.columns
-            else spec.text_column
-        )
-
+        # Full-dataset mode: classify this chunk immediately.
         try:
-            return emotion_analysis(
-                df, analyzer, text_col=text_col, multi=True
+            processed = emotion_analysis(
+                chunk.copy(),
+                analyzer,
+                text_col=text_col,
+                multi=True,
             )
         except TypeError:
             log.warning(
                 "multi-emotion failed for %s, retrying single-label",
                 spec.name,
             )
-            return emotion_analysis(
-                df, analyzer, text_col=text_col, multi=False
+            processed = emotion_analysis(
+                chunk.copy(),
+                analyzer,
+                text_col=text_col,
+                multi=False,
             )
 
-    if output_path is not None:
-        log.info("processed %s rows for %s", processed_count, spec.name)
-        return None
+        # Accumulate emotion counts for visualization.
+        chunk_counts = processed["emotion_label"].value_counts()
 
-    if sampled_chunks:
-        return pd.concat(sampled_chunks, ignore_index=True)
+        for label, count in chunk_counts.items():
+            emotion_counts[label] = (
+                emotion_counts.get(label, 0) + int(count)
+            )
 
-    return None
+        processed_count += len(processed)
 
+        # Write each classified chunk immediately.
+        if output_path is not None:
+            processed.to_csv(
+                output_path,
+                mode="w" if first_chunk else "a",
+                header=first_chunk,
+                index=False,
+            )
+            first_chunk = False
+
+    # Sampled mode: classify the final reservoir sample.
+    if sample_size is not None:
+        if not sampled_rows:
+            log.warning("no valid records found in %s", spec.name)
+            return None, {}
+
+        df = pd.DataFrame(sampled_rows)
+
+        try:
+            df = emotion_analysis(
+                df,
+                analyzer,
+                text_col=text_col,
+                multi=True,
+            )
+        except TypeError:
+            log.warning(
+                "multi-emotion failed for %s, retrying single-label",
+                spec.name,
+            )
+            df = emotion_analysis(
+                df,
+                analyzer,
+                text_col=text_col,
+                multi=False,
+            )
+
+        emotion_counts = {
+            str(label): int(count)
+            for label, count in df["emotion_label"].value_counts().items()
+        }
+
+        return df, emotion_counts
+
+    # Full-dataset mode.
+    if processed_count == 0:
+        log.warning("no valid records processed for %s", spec.name)
+        return None, {}
+
+    if output_path is None:
+        raise ValueError(
+            "output_path is required when processing the full dataset "
+            "(sample_size=None)"
+        )
+
+    log.info(
+        "processed %s records for %s",
+        processed_count,
+        spec.name,
+    )
+
+    return None, emotion_counts
+
+""" # BEFORE IMPLEMENTING CHUNKS
 def run_emotion_pipeline(
     *,
     sample_size: Optional[int] = None,
     seed: int = 42,
     dry_run: bool = False,
+    chunksize: int = 50_000,
 ) -> int:
     runtime = load_runtime(ensure_dirs=not dry_run)
     log.info("emotion classification starting")
@@ -315,28 +382,69 @@ def run_emotion_pipeline(
 
     source_dir = _pick_source_dir(runtime)
     specs = discover_datasets(source_dir)
+
     if not specs:
         log.error("no datasets matched the registry in %s", source_dir)
         return 1
 
     models = load_models(profiles=[s.emotion_profile for s in specs])
 
-    results: Dict[str, pd.DataFrame] = {}
+    # Store only emotion counts for visualization.
+    # Avoid retaining full datasets when processing incrementally.
+    results: Dict[str, Dict[str, int]] = {}
+
     for spec in specs:
         log.info("analyzing %s (%s)", spec.name, spec.path.name)
+
+        out = runtime.output_data_dir / f"{spec.name}_with_emotions.csv"
+
         try:
-            df = _process_one(spec, models, sample_size=sample_size, seed=seed)
+            if sample_size is None:
+                # Full dataset: classify and write chunks incrementally.
+                if dry_run:
+                    log.info(
+                        "dry run: would process %s in chunks of %s",
+                        spec.name,
+                        chunksize,
+                    )
+                    continue
+
+                _, emotion_counts = _process_one(
+                    spec,
+                    models,
+                    sample_size=None,
+                    seed=seed,
+                    chunksize=chunksize,
+                    output_path=out,
+                )
+
+                if not emotion_counts:
+                    log.warning("no valid records processed for %s", spec.name)
+                    continue
+
+            else:
+                # Sampled dataset: retain only the requested sample.
+                df, emotion_counts = _process_one(
+                    spec,
+                    models,
+                    sample_size=sample_size,
+                    seed=seed,
+                    chunksize=chunksize,
+                )
+
+                if df is None:
+                    continue
+
+                safe_write_csv(df, out, dry_run=dry_run)
+
+            results[spec.name] = emotion_counts
+
+            if not dry_run:
+                log.info("wrote %s", out)
+
         except Exception:
             log.exception("emotion analysis failed for %s", spec.name)
             continue
-        if df is None:
-            continue
-
-        results[spec.name] = df
-        out = runtime.output_data_dir / f"{spec.name}_with_emotions.csv"
-        safe_write_csv(df, out, dry_run=dry_run)
-        if not dry_run:
-            log.info("wrote %s", out)
 
     if not results:
         log.error("no datasets produced emotion output")
@@ -345,6 +453,7 @@ def run_emotion_pipeline(
     # Lightweight visual summary per dataset.
     if not dry_run:
         runtime.output_vis_dir.mkdir(parents=True, exist_ok=True)
+
     try:
         import matplotlib.pyplot as plt
     except ImportError:
@@ -352,14 +461,158 @@ def run_emotion_pipeline(
         log.warning("matplotlib not installed; skipping emotion count plots")
 
     if plt is not None:
-        for name, df in results.items():
+        for name, counts in results.items():
             try:
-                fig = df["emotion_label"].value_counts().plot(kind="bar").get_figure()
+                fig, ax = plt.subplots()
+                pd.Series(counts).sort_values(ascending=False).plot(
+                    kind="bar",
+                    ax=ax,
+                )
+
+                ax.set_title(f"{name} Emotion Counts")
+                ax.set_xlabel("Emotion")
+                ax.set_ylabel("Count")
+
                 out = runtime.output_vis_dir / f"{name}_emotion_counts.png"
-                safe_savefig(fig, out, dry_run=dry_run, dpi=200, bbox_inches="tight")
-                fig.clf()
+
+                safe_savefig(
+                    fig,
+                    out,
+                    dry_run=dry_run,
+                    dpi=200,
+                    bbox_inches="tight",
+                )
+                plt.close(fig)
+
                 if not dry_run:
                     log.info("saved visualization: %s", out)
+
             except Exception:
                 log.exception("visualization failed for %s", name)
+
+    return 0
+"""
+
+
+def run_emotion_pipeline(
+    *,
+    sample_size: Optional[int] = None,
+    seed: int = 42,
+    dry_run: bool = False,
+    chunksize: int = 50_000,
+) -> int:
+    runtime = load_runtime(ensure_dirs=not dry_run)
+    log.info("emotion classification starting")
+    log.info("paths:\n%s", runtime.describe())
+
+    source_dir = _pick_source_dir(runtime)
+    specs = discover_datasets(source_dir)
+
+    if not specs:
+        log.error("no datasets matched the registry in %s", source_dir)
+        return 1
+
+    models = load_models(profiles=[s.emotion_profile for s in specs])
+
+    # Store only emotion counts for visualization.
+    # Avoid retaining full datasets when processing incrementally.
+    results: Dict[str, Dict[str, int]] = {}
+
+    for spec in specs:
+        log.info("analyzing %s (%s)", spec.name, spec.path.name)
+
+        out = runtime.output_data_dir / f"{spec.name}_with_emotions.csv"
+
+        try:
+            if sample_size is None:
+                # Full dataset: classify and write chunks incrementally.
+                if dry_run:
+                    log.info(
+                        "dry run: would process %s in chunks of %s",
+                        spec.name,
+                        chunksize,
+                    )
+                    continue
+
+                _, emotion_counts = _process_one(
+                    spec,
+                    models,
+                    sample_size=None,
+                    seed=seed,
+                    chunksize=chunksize,
+                    output_path=out,
+                )
+
+                if not emotion_counts:
+                    log.warning("no valid records processed for %s", spec.name)
+                    continue
+
+            else:
+                # Sampled dataset: retain only the requested sample.
+                df, emotion_counts = _process_one(
+                    spec,
+                    models,
+                    sample_size=sample_size,
+                    seed=seed,
+                    chunksize=chunksize,
+                )
+
+                if df is None:
+                    continue
+
+                safe_write_csv(df, out, dry_run=dry_run)
+
+            results[spec.name] = emotion_counts
+
+            if not dry_run:
+                log.info("wrote %s", out)
+
+        except Exception:
+            log.exception("emotion analysis failed for %s", spec.name)
+            continue
+
+    if not results:
+        log.error("no datasets produced emotion output")
+        return 1
+
+    # Lightweight visual summary per dataset.
+    if not dry_run:
+        runtime.output_vis_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        import matplotlib.pyplot as plt
+    except ImportError:
+        plt = None
+        log.warning("matplotlib not installed; skipping emotion count plots")
+
+    if plt is not None:
+        for name, counts in results.items():
+            try:
+                fig, ax = plt.subplots()
+                pd.Series(counts).sort_values(ascending=False).plot(
+                    kind="bar",
+                    ax=ax,
+                )
+
+                ax.set_title(f"{name} Emotion Counts")
+                ax.set_xlabel("Emotion")
+                ax.set_ylabel("Count")
+
+                out = runtime.output_vis_dir / f"{name}_emotion_counts.png"
+
+                safe_savefig(
+                    fig,
+                    out,
+                    dry_run=dry_run,
+                    dpi=200,
+                    bbox_inches="tight",
+                )
+                plt.close(fig)
+
+                if not dry_run:
+                    log.info("saved visualization: %s", out)
+
+            except Exception:
+                log.exception("visualization failed for %s", name)
+
     return 0
