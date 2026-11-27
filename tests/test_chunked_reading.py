@@ -7,7 +7,7 @@ import pytest
 
 # Assumes src/climatelens/models/emotion_classification.py.
 # Adjust this import if the module is stored elsewhere.
-import climatelens.emotion_classification as emotion_module
+import climatelens.emotion_classification.pipeline as emotion_module
 
 
 def make_spec(csv_path):
