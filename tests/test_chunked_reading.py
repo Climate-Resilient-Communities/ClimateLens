@@ -7,7 +7,7 @@ import pytest
 
 # Assumes src/climatelens/models/emotion_classification.py.
 # Adjust this import if the module is stored elsewhere.
-from climatelens.nlp_pipeline import emotion_classification as emotion_module
+from climatelens.emotion_classification import emotion_classification
 
 
 def make_spec(csv_path):
@@ -24,17 +24,14 @@ def fake_emotion_analysis(df, analyzer, text_col=None, multi=False):
     """Mock inference so tests do not load a Hugging Face model."""
     result = df.copy()
     result["emotion_label"] = [
-        "positive" if "good" in str(text).lower() else "neutral"
-        for text in result[text_col]
+        "positive" if "good" in str(text).lower() else "neutral" for text in result[text_col]
     ]
     result["emotion_proba"] = 0.9
     return result
 
 
 def configure_mocks(monkeypatch):
-    monkeypatch.setattr(
-        emotion_module, "choose_emotion_model", lambda profile, models: object()
-    )
+    monkeypatch.setattr(emotion_module, "choose_emotion_model", lambda profile, models: object())
     monkeypatch.setattr(emotion_module, "emotion_analysis", fake_emotion_analysis)
 
 
@@ -75,9 +72,7 @@ def test_sample_mode_returns_requested_number_of_rows(tmp_path, monkeypatch):
     configure_mocks(monkeypatch)
 
     source = tmp_path / "input.csv"
-    pd.DataFrame({"text": [f"review {i}" for i in range(10)]}).to_csv(
-        source, index=False
-    )
+    pd.DataFrame({"text": [f"review {i}" for i in range(10)]}).to_csv(source, index=False)
 
     result, counts = emotion_module._process_one(
         make_spec(source),

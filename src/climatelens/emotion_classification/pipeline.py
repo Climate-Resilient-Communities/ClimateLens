@@ -1,151 +1,31 @@
-"""
-Emotion classification stage.
-
-Reads the preprocessed datasets from ``runtime.processed_data_dir`` (with a
-fallback to ``runtime.data_dir``), runs an emotion classifier, and
-writes ``<name>_with_emotions.csv`` into ``runtime.output_data_dir``.
-
-The model families are selected per-dataset via the ``emotion_profile`` field
-in ``src/config/datasets.yaml``.
-"""
+### Main emotion classification pipeline.
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Dict, Iterable, Optional
+from typing import Dict, Optional
 
 import pandas as pd
-import torch
-from tqdm import tqdm
-from transformers import pipeline
 
-# Add src/ to sys.path so utils imports resolve when run as a script.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
+from climatelens.emotion_classification.inference import emotion_analysis
+from climatelens.emotion_classification.model_loader import choose_emotion_model, load_models
 from climatelens.utils.io_helpers import (  # noqa: E402
-    drop_missing_then_sample,
     safe_savefig,
     safe_write_csv,
 )
 from climatelens.utils.logging_config import get_logger  # noqa: E402
-from climatelens.utils.model_registry import load_registry, resolve_model_assignment
 from climatelens.utils.runtime import load_runtime  # noqa: E402
 from config.dataset_registry import DatasetSpec, discover_datasets  # noqa: E402
 
 log = get_logger(__name__)
 
-
-# =============================================================================
-# Model selection
-# =============================================================================
-
-
-def load_models(profiles: Iterable[str]) -> Dict[str, object]:
-    """
-    Load each emotion model required by the datasets.
-
-    Model IDs and revisions come from config/models.yaml.
-    Models shared by multiple profiles are loaded only once.
-    """
-    device = 0 if torch.cuda.is_available() else -1
-
-    registry = load_registry()
-    loaded_models = {}
-    profile_models = {}
-
-    for profile in sorted(set(profiles) | {"default"}):
-        model_key = resolve_model_assignment(
-            task="emotion",
-            dataset=profile,
-            registry=registry,
-        )
-
-        if model_key not in loaded_models:
-            model_config = registry["models"][model_key]
-
-            model_id = model_config["model_id"]
-            revision = model_config["revision"]
-            config = model_config.get("config", {})
-
-            log.info(
-                "Loading emotion model: profile=%s, model=%s, revision=%s",
-                profile,
-                model_id,
-                revision,
-            )
-
-            loaded_models[model_key] = pipeline(
-                task=model_config["task"],
-                model=model_id,
-                revision=revision,
-                top_k=None,
-                device=device,
-                model_kwargs={"use_safetensors": config.get("use_safetensors", True)},
-            )
-
-        profile_models[profile] = loaded_models[model_key]
-
-    return profile_models
-
-
-def choose_emotion_model(profile: str, models: Dict[str, object]):
-    # Return the emotion model assigned to a dataset profile
-    return models.get(profile, models["default"])
-
-
-# =============================================================================
-# Analysis
-# =============================================================================
-
-
-def emotion_analysis(
-    df: pd.DataFrame,
-    analyzer,
-    text_col: Optional[str] = None,
-    batch_size: int = 128,
-    multi: bool = False,
-) -> pd.DataFrame:
-    """Run emotion classification and attach label/proba (and top-3 if ``multi``)."""
-    if text_col is None:
-        text_col = next((c for c in ("body", "text") if c in df.columns), None)
-        if text_col is None:
-            raise ValueError("no valid text column found for emotion analysis")
-
-    texts = df[text_col].tolist()
-    labels, confs, all_emotions = [], [], []
-    for i in tqdm(range(0, len(texts), batch_size), desc="emotion"):
-        batch = texts[i : i + batch_size]
-        results = analyzer(batch, padding=True, truncation=True, max_length=512)
-
-        if multi:
-            for emotion_list in results:
-                top_k = sorted(emotion_list, key=lambda x: x["score"], reverse=True)[:3]
-                labels.append(top_k[0]["label"])
-                confs.append(top_k[0]["score"])
-                all_emotions.append(top_k)
-        else:
-            for r in results:
-                labels.append(r["label"])
-                confs.append(r["score"])
-
-    df["emotion_label"] = labels
-    df["emotion_proba"] = confs
-    if multi:
-        df["all_emotions"] = all_emotions
-        df["top3_emotions"] = df["all_emotions"].apply(
-            lambda lst: ", ".join(f"{x['label']} ({x['score']:.2f})" for x in lst)
-        )
-
-    return df
-
-
-# =============================================================================
-# Pipeline
-# =============================================================================
+# Add src/ to sys.path so utils imports resolve when run as a script.
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # not sure if this is still needed...
 
 CHUNK_SIZE = 50_000
 emotion_counts: Dict[str, int] = {}
+
 
 def _pick_source_dir(runtime) -> Path:
     """Prefer preprocessed data; fall back to raw with a warning."""
@@ -158,6 +38,7 @@ def _pick_source_dir(runtime) -> Path:
         runtime.data_dir,
     )
     return runtime.data_dir
+
 
 """ # BEFORE IMPLEMENTING CHUNKS
 def _process_one(
@@ -253,9 +134,7 @@ def _process_one(
 
         # Remove missing and empty text records.
         chunk = chunk.dropna(subset=[text_col])
-        chunk = chunk[
-            chunk[text_col].astype(str).str.strip().ne("")
-        ]
+        chunk = chunk[chunk[text_col].astype(str).str.strip().ne("")]
 
         if chunk.empty:
             continue
@@ -299,9 +178,7 @@ def _process_one(
         chunk_counts = processed["emotion_label"].value_counts()
 
         for label, count in chunk_counts.items():
-            emotion_counts[label] = (
-                emotion_counts.get(label, 0) + int(count)
-            )
+            emotion_counts[label] = emotion_counts.get(label, 0) + int(count)
 
         processed_count += len(processed)
 
@@ -343,8 +220,7 @@ def _process_one(
             )
 
         emotion_counts = {
-            str(label): int(count)
-            for label, count in df["emotion_label"].value_counts().items()
+            str(label): int(count) for label, count in df["emotion_label"].value_counts().items()
         }
 
         return df, emotion_counts
@@ -356,8 +232,7 @@ def _process_one(
 
     if output_path is None:
         raise ValueError(
-            "output_path is required when processing the full dataset "
-            "(sample_size=None)"
+            "output_path is required when processing the full dataset " "(sample_size=None)"
         )
 
     log.info(
@@ -367,6 +242,7 @@ def _process_one(
     )
 
     return None, emotion_counts
+
 
 """ # BEFORE IMPLEMENTING CHUNKS
 def run_emotion_pipeline(
