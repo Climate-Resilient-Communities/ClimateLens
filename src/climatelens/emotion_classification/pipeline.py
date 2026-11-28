@@ -7,6 +7,15 @@ from pathlib import Path
 from typing import Dict, Optional
 
 import pandas as pd
+import random
+
+from climatelens.utils.checkpointing import (
+    clear_checkpoint,
+    get_checkpoint_path,
+    load_checkpoint,
+    restore_output,
+    save_checkpoint,
+)
 
 from climatelens.emotion_classification.inference import emotion_analysis
 from climatelens.emotion_classification.model_loader import choose_emotion_model, load_models
@@ -24,8 +33,6 @@ log = get_logger(__name__)
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # not sure if this is still needed...
 
 CHUNK_SIZE = 50_000
-emotion_counts: Dict[str, int] = {}
-
 
 def _pick_source_dir(runtime) -> Path:
     """Prefer preprocessed data; fall back to raw with a warning."""
@@ -40,6 +47,7 @@ def _pick_source_dir(runtime) -> Path:
     return runtime.data_dir
 
 
+
 def _process_one(
     spec: DatasetSpec,
     models: Dict[str, object],
@@ -48,20 +56,18 @@ def _process_one(
     seed: int = 42,
     chunksize: int = 50_000,
     output_path: Optional[Path] = None,
+    checkpoint_every: int = 1,
 ) -> tuple[Optional[pd.DataFrame], Dict[str, int]]:
     """
     Load and emotion-classify a dataset in chunks.
 
-    If sample_size is specified, select a random sample across the
-    entire dataset and return the classified sample.
+    Sample mode:
+        Select a random sample across the entire dataset and
+        return the classified sample.
 
-    If sample_size is None, classify every valid row and write
-    results incrementally to output_path.
-
-    Returns:
-        A tuple containing:
-            - Classified DataFrame (sampled mode) or None (full mode).
-            - Dictionary of emotion label counts.
+    Full-dataset mode:
+        Classify every valid row, write results incrementally,
+        and save checkpoints so interrupted jobs can resume.
     """
     if chunksize <= 0:
         raise ValueError("chunksize must be greater than zero")
@@ -69,17 +75,81 @@ def _process_one(
     if sample_size is not None and sample_size <= 0:
         raise ValueError("sample_size must be greater than zero")
 
+    if sample_size is None:
+        if output_path is None:
+            raise ValueError(
+                "output_path is required when processing the full dataset"
+            )
+
+        if checkpoint_every <= 0:
+            raise ValueError("checkpoint_every must be greater than zero")
+
     analyzer = choose_emotion_model(spec.emotion_profile, models)
 
-    rng = __import__("random").Random(seed)
+    rng = random.Random(seed)
     sampled_rows = []
     emotion_counts: Dict[str, int] = {}
 
-    first_chunk = True
     processed_count = 0
     text_col = None
 
-    for chunk in pd.read_csv(spec.path, chunksize=chunksize):
+    # Checkpoint state is only used in full-dataset mode.
+    checkpoint_path = None
+    resume_row = 0
+    chunks_since_checkpoint = 0
+
+    if sample_size is None:
+        checkpoint_path = get_checkpoint_path(output_path)
+
+        checkpoint = load_checkpoint(
+            checkpoint_path,
+            spec.path,
+            chunksize,
+        )
+
+        if checkpoint is not None:
+            resume_row = int(checkpoint["next_source_row"])
+            emotion_counts = {
+                str(label): int(count)
+                for label, count in checkpoint["emotion_counts"].items()
+            }
+
+            processed_count = sum(emotion_counts.values())
+
+            restore_output(
+                output_path,
+                int(checkpoint["output_size"]),
+            )
+
+            log.info(
+                "resuming %s from source row %s",
+                spec.name,
+                resume_row,
+            )
+
+        else:
+            # Start fresh rather than appending to an old output file.
+            restore_output(output_path, 0)
+
+    source_rows_seen = 0
+
+    for raw_chunk in pd.read_csv(spec.path, chunksize=chunksize):
+        # Track source rows before filtering missing text.
+        chunk_start = source_rows_seen
+        source_rows_seen += len(raw_chunk)
+
+        # Resume by skipping source rows already covered by
+        # the last saved checkpoint.
+        if sample_size is None:
+            if source_rows_seen <= resume_row:
+                continue
+
+            if chunk_start < resume_row:
+                rows_to_skip = resume_row - chunk_start
+                raw_chunk = raw_chunk.iloc[rows_to_skip:].copy()
+
+        chunk = raw_chunk
+
         # Resolve the text column using the dataset registry.
         if text_col is None:
             text_col = (
@@ -100,14 +170,30 @@ def _process_one(
 
         # Remove missing and empty text records.
         chunk = chunk.dropna(subset=[text_col])
-        chunk = chunk[chunk[text_col].astype(str).str.strip().ne("")]
+        chunk = chunk[
+            chunk[text_col].astype(str).str.strip().ne("")
+        ]
 
         if chunk.empty:
+            # Even chunks without valid text must count toward source progress.
+            if sample_size is None:
+                chunks_since_checkpoint += 1
+
+                if chunks_since_checkpoint >= checkpoint_every:
+                    save_checkpoint(
+                        checkpoint_path,
+                        spec.path,
+                        chunksize,
+                        source_rows_seen,
+                        output_path.stat().st_size if output_path.exists() else 0,
+                        emotion_counts,
+                    )
+                    chunks_since_checkpoint = 0
+
             continue
 
+        # Sample mode: reservoir sampling across the entire dataset.
         if sample_size is not None:
-            # Reservoir sampling: maintain a random sample across
-            # the complete dataset without loading the full CSV.
             for row in chunk.to_dict(orient="records"):
                 processed_count += 1
 
@@ -115,12 +201,13 @@ def _process_one(
                     sampled_rows.append(row)
                 else:
                     index = rng.randrange(processed_count)
+
                     if index < sample_size:
                         sampled_rows[index] = row
 
             continue
 
-        # Full-dataset mode: classify this chunk immediately.
+        # Full-dataset mode: classify this chunk.
         try:
             processed = emotion_analysis(
                 chunk.copy(),
@@ -140,25 +227,43 @@ def _process_one(
                 multi=False,
             )
 
-        # Accumulate emotion counts for visualization.
+        # Accumulate emotion counts.
         chunk_counts = processed["emotion_label"].value_counts()
 
         for label, count in chunk_counts.items():
-            emotion_counts[label] = emotion_counts.get(label, 0) + int(count)
+            emotion_counts[label] = (
+                emotion_counts.get(label, 0) + int(count)
+            )
 
         processed_count += len(processed)
 
-        # Write each classified chunk immediately.
-        if output_path is not None:
-            processed.to_csv(
-                output_path,
-                mode="w" if first_chunk else "a",
-                header=first_chunk,
-                index=False,
-            )
-            first_chunk = False
+        # Write the classified chunk.
+        output_exists = (
+            output_path.exists() and output_path.stat().st_size > 0
+        )
 
-    # Sampled mode: classify the final reservoir sample.
+        processed.to_csv(
+            output_path,
+            mode="a" if output_exists else "w",
+            header=not output_exists,
+            index=False,
+        )
+
+        chunks_since_checkpoint += 1
+
+        # Save progress after the configured number of chunks.
+        if chunks_since_checkpoint >= checkpoint_every:
+            save_checkpoint(
+                checkpoint_path,
+                spec.path,
+                chunksize,
+                source_rows_seen,
+                output_path.stat().st_size,
+                emotion_counts,
+            )
+            chunks_since_checkpoint = 0
+
+    # Sample mode: classify the final reservoir sample.
     if sample_size is not None:
         if not sampled_rows:
             log.warning("no valid records found in %s", spec.name)
@@ -186,20 +291,28 @@ def _process_one(
             )
 
         emotion_counts = {
-            str(label): int(count) for label, count in df["emotion_label"].value_counts().items()
+            str(label): int(count)
+            for label, count in df["emotion_label"].value_counts().items()
         }
 
         return df, emotion_counts
 
-    # Full-dataset mode.
+    # Save any remaining progress, including the final partial interval.
+    save_checkpoint(
+        checkpoint_path,
+        spec.path,
+        chunksize,
+        source_rows_seen,
+        output_path.stat().st_size if output_path.exists() else 0,
+        emotion_counts,
+    )
+
+    # Processing completed successfully. Remove the checkpoint.
+    clear_checkpoint(checkpoint_path)
+
     if processed_count == 0:
         log.warning("no valid records processed for %s", spec.name)
         return None, {}
-
-    if output_path is None:
-        raise ValueError(
-            "output_path is required when processing the full dataset " "(sample_size=None)"
-        )
 
     log.info(
         "processed %s records for %s",
@@ -216,6 +329,7 @@ def run_emotion_pipeline(
     seed: int = 42,
     dry_run: bool = False,
     chunksize: int = 50_000,
+    checkpoint_every: int = 1,
 ) -> int:
     runtime = load_runtime(ensure_dirs=not dry_run)
     log.info("emotion classification starting")
@@ -257,6 +371,7 @@ def run_emotion_pipeline(
                     seed=seed,
                     chunksize=chunksize,
                     output_path=out,
+                    checkpoint_every=checkpoint_every,
                 )
 
                 if not emotion_counts:
