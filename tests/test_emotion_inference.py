@@ -1,6 +1,13 @@
 import pandas as pd
+import pytest
 
 from climatelens.emotion_classification.inference import emotion_analysis
+
+pytest.importorskip("torch")
+pytest.importorskip("transformers")
+em = pytest.importorskip(
+    "src.climatelens.emotion_classification.pipeline", reason="heavy ML deps not installed"
+)
 
 GO_EMOTIONS = [
     "admiration",

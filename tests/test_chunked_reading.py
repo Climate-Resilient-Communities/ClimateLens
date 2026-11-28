@@ -9,6 +9,11 @@ import pytest
 # Adjust this import if the module is stored elsewhere.
 import climatelens.emotion_classification.pipeline as emotion_module
 
+pytest.importorskip("torch")
+pytest.importorskip("transformers")
+em = pytest.importorskip(
+    "src.climatelens.emotion_classification.pipeline", reason="heavy ML deps not installed"
+)
 
 def make_spec(csv_path):
     return SimpleNamespace(
