@@ -2,7 +2,7 @@
 Emotion Visualization Pipeline for Climate Anxiety Analysis
 
 This module generates emotion-based visualizations from social media data:
-- Word clouds for each emotion (7 emotions × 2 datasets = 14 files + 2 combined)
+- Word clouds for each observed GoEmotions label, plus one combined cloud per dataset
 - Time-series visualizations showing emotion trends over time (4 HTML files)
 - Summary report (1 HTML file)
 
@@ -28,7 +28,7 @@ from typing import Dict, List, Optional, Tuple
 import matplotlib.pyplot as plt
 import pandas as pd
 import plotly.graph_objects as go
-from transformers import pipeline
+from matplotlib.colors import to_hex
 from wordcloud import WordCloud
 
 # Add src/ to sys.path so utils imports resolve when run as a script.
@@ -41,15 +41,8 @@ from climatelens.utils.io_helpers import (  # noqa: E402
     sample_dataframe,
 )
 from climatelens.utils.logging_config import get_logger  # noqa: E402
-from climatelens.utils.model_registry import load_model_registry
+from climatelens.utils.model_registry import load_registry  # noqa: E402
 from climatelens.utils.runtime import load_runtime  # noqa: E402
-
-models = load_model_registry()
-emotion_config = models["emotion_english"]
-
-model_id = emotion_config["model_id"]
-revision = emotion_config["revision"]
-model_options = emotion_config.get("config", {})
 
 log = get_logger(__name__)
 
@@ -61,14 +54,12 @@ warnings.filterwarnings("ignore")
 # CONFIGURATION
 # =============================================================================
 
-# Emotion model configuration
-EMOTION_MODEL_NAME = "j-hartmann/emotion-english-distilroberta-base"
-EMOTION_MODEL_REVISION = (
-    "eb638c8cb46dc3911880526b1d7f2f0e43da5180"  # Pin model to the same HF commit.
-)
-EMOTIONS = ["anger", "disgust", "fear", "joy", "neutral", "sadness", "surprise"]
+# Read the canonical label space from the same registry used by model_loader.py.
+# This module validates upstream predictions but does not load a classifier.
+_registry = load_registry()
+_default_emotion_model = _registry["assignments"]["emotion"]["default"]
+GO_EMOTIONS = _registry["models"][_default_emotion_model]["config"]["labels"]
 
-# Visualization settings
 EMOTION_COLORMAP = {
     "anger": "Reds",
     "disgust": "Greens",
@@ -79,14 +70,9 @@ EMOTION_COLORMAP = {
     "surprise": "Oranges",
 }
 
+_emotion_palette = plt.get_cmap("hsv", len(GO_EMOTIONS))
 EMOTION_LINE_COLORS = {
-    "anger": "#d62728",  # red
-    "disgust": "#2ca02c",  # green
-    "fear": "#9467bd",  # purple
-    "joy": "#ff7f0e",  # orange
-    "neutral": "#7f7f7f",  # gray
-    "sadness": "#1f77b4",  # blue
-    "surprise": "#e377c2",  # pink
+    emotion: to_hex(_emotion_palette(index)) for index, emotion in enumerate(GO_EMOTIONS)
 }
 
 # Required columns for each dataset type
@@ -132,8 +118,8 @@ def load_environment(*, dry_run: bool = False) -> Dict[str, Path]:
         else:
             log.warning(
                 "[dry-run] no classified CSVs on disk; reading raw data from %s and "
-                "classifying with this stage's own model -- NOT this run's "
-                "classification results",
+                "cannot classify raw data in this visualization stage; "
+                "run emotion_classification.py first",
                 data_dir,
             )
     else:
@@ -296,147 +282,64 @@ def load_datasets(
 
 
 # =============================================================================
-# EMOTION DETECTION
+# EMOTION LABEL VALIDATION
 # =============================================================================
 
 
-def load_emotion_model():
-    """
-    Load the HuggingFace emotion detection model.
-
-    Returns:
-        Tuple of (pipeline, device_name)
-    """
-    import torch
-    from transformers import AutoModelForSequenceClassification, AutoTokenizer
-
-    device = 0 if torch.cuda.is_available() else -1
-    device_name = "GPU" if device == 0 else "CPU"
-
-    print(f"  Loading model: {EMOTION_MODEL_NAME}")
-    print(f"  Using device: {device_name}")
-
-    model = AutoModelForSequenceClassification.from_pretrained(
-        model_id,
-        revision=revision,
-        **model_options,
-    )
-
-    tokenizer = AutoTokenizer.from_pretrained(
-        model_id,
-        revision=revision,
-    )
-
-    emotion_classifier = pipeline(
-        "text-classification",
-        model=model,
-        tokenizer=tokenizer,
-        device=device,
-        top_k=None,  # Return all emotion scores
-    )
-
-    return emotion_classifier, device_name
-
-
-def detect_emotions_batch(
-    texts: List[str], emotion_classifier, batch_size: int = 32
-) -> pd.DataFrame:
-    """
-    Detect emotions for a list of texts with batch processing.
-
-    The model returns scores for all 7 emotions for each text.
-    We extract the top emotion and also store individual scores.
-
-    Args:
-        texts: List of text strings to analyze
-        emotion_classifier: HuggingFace pipeline for emotion detection
-        batch_size: Number of texts to process at once
-
-    Returns:
-        DataFrame with columns:
-        - emotion_label: Top predicted emotion
-        - emotion_confidence: Confidence score for top emotion
-        - anger, disgust, fear, joy, neutral, sadness, surprise: Individual scores
-
-    Note:
-        The pipeline returns a list of lists when top_k=None, where each inner
-        list contains dicts with 'label' and 'score' for all emotions.
-    """
-    results = []
-    total = len(texts)
-
-    for i in range(0, total, batch_size):
-        batch = texts[i : i + batch_size]
-
-        # Truncate long texts (model limit: 512 tokens)
-        batch = [text[:512] if isinstance(text, str) else "" for text in batch]
-
-        # Get predictions - returns list of lists when top_k=None
-        predictions = emotion_classifier(batch)
-
-        # Extract results for each text
-        for pred in predictions:
-            # pred is a list of dicts with 'label' and 'score'
-            top_emotion = max(pred, key=lambda x: x["score"])
-
-            # Create dict with all emotion scores
-            emotion_scores = {item["label"]: item["score"] for item in pred}
-
-            results.append(
-                {
-                    "emotion_label": top_emotion["label"],
-                    "emotion_confidence": top_emotion["score"],
-                    **emotion_scores,
-                }
-            )
-
-        # Progress indicator (every 10 batches)
-        processed = min(i + batch_size, total)
-        if (i // batch_size) % 10 == 0:
-            print(f"    Processed {processed:,}/{total:,} texts...")
-
-    return pd.DataFrame(results)
-
-
 def add_emotions_to_datasets(
-    datasets: Dict[str, pd.DataFrame], emotion_classifier
+    datasets: Dict[str, pd.DataFrame],
 ) -> Dict[str, pd.DataFrame]:
     """
-    Run emotion detection on all datasets and add results as new columns.
+    Validate labels generated by the main emotion-classification pipeline.
 
-    If the input dataframe already carries ``emotion_label`` (because it came
-    from ``emotion_classification.py`` upstream), the classifier is skipped
-    and the existing labels are reused. This avoids running two inconsistent
-    emotion models back-to-back.
+    This visualization stage does not load or run a classifier. Every input
+    dataset must already contain labels from the canonical GoEmotions model.
     """
     updated_datasets = {}
+
     for name, df in datasets.items():
-        log.info("processing %s (%d rows)", name, len(df))
+        log.info("validating emotion labels for %s (%d rows)", name, len(df))
 
-        if "emotion_label" in df.columns:
-            log.info("  emotion_label already present; reusing existing labels")
-            updated_datasets[name] = df
-            dist = df["emotion_label"].value_counts()
-            for emotion, count in dist.items():
-                pct = count / len(df) * 100
-                log.info("    %s: %d (%.1f%%)", emotion, count, pct)
-            continue
+        if "emotion_label" not in df.columns:
+            raise ValueError(
+                f"{name} dataset has no 'emotion_label' column. Run "
+                "emotion_classification.py first and load its "
+                "*_with_emotions.csv output."
+            )
 
-        text_col = next((c for c in ("body", "text") if c in df.columns), None)
-        if text_col is None:
-            log.warning("skipping %s: no text column found", name)
-            continue
+        df = df.copy()
+        df["emotion_label"] = df["emotion_label"].astype("string").str.strip().str.lower()
 
-        texts = df[text_col].fillna("").tolist()
-        emotion_results = detect_emotions_batch(texts, emotion_classifier)
-        emotion_cols = ["emotion_label", "emotion_confidence"] + EMOTIONS
-        df_clean = df.drop(columns=[c for c in emotion_cols if c in df.columns], errors="ignore")
-        df_with_emotions = pd.concat([df_clean, emotion_results], axis=1)
-        dist = df_with_emotions["emotion_label"].value_counts()
-        for emotion, count in dist.items():
-            pct = count / len(df_with_emotions) * 100
-            log.info("    %s: %d (%.1f%%)", emotion, count, pct)
-        updated_datasets[name] = df_with_emotions
+        valid_mask = df["emotion_label"].notna() & df["emotion_label"].ne("")
+        invalid_count = int((~valid_mask).sum())
+
+        if invalid_count:
+            log.warning(
+                "dropping %d rows from %s with missing emotion labels",
+                invalid_count,
+                name,
+            )
+            df = df.loc[valid_mask].copy()
+
+        if df.empty:
+            raise ValueError(f"{name} dataset contains no rows with valid emotion labels.")
+
+        observed = set(df["emotion_label"].unique())
+        unexpected = sorted(observed - set(GO_EMOTIONS))
+        if unexpected:
+            raise ValueError(
+                f"{name} contains labels outside the canonical GoEmotions "
+                f"taxonomy: {unexpected}. Check the model assignment and "
+                "regenerate the emotion-classification output."
+            )
+
+        distribution = df["emotion_label"].value_counts()
+        for emotion, count in distribution.items():
+            percentage = count / len(df) * 100
+            log.info("  %s: %d (%.1f%%)", emotion, count, percentage)
+
+        updated_datasets[name] = df
+
     return updated_datasets
 
 
@@ -514,7 +417,7 @@ def generate_wordclouds_for_dataset(
     Generate all word clouds for a single dataset.
 
     Creates:
-    - One word cloud per emotion (7 files)
+    - One word cloud per observed emotion label
     - One combined word cloud for all emotions (1 file)
 
     Args:
@@ -838,8 +741,8 @@ def create_summary_report(
             <h2>Generated Files</h2>
             <h3>Word Clouds (PNG)</h3>
             <ul>
-                <li>Individual emotion word clouds for Twitter (8 files)</li>
-                <li>Individual emotion word clouds for Reddit (8 files)</li>
+                <li>One word cloud per observed GoEmotions label, plus one combined cloud for Twitter</li>
+                <li>One word cloud per observed GoEmotions label, plus one combined cloud for Reddit</li>
             </ul>
             <h3>Time-Series (HTML - Interactive)</h3>
             <ul>
@@ -875,12 +778,11 @@ def run_pipeline(
 
     Steps:
     1. Load environment and create directories
-    2. Find and load CSV datasets
-    3. Load emotion detection model
-    4. Detect emotions for all texts
-    5. Generate word clouds
-    6. Generate time-series visualizations
-    7. Create summary report
+    2. Find and load emotion-classified CSV datasets
+    3. Validate the existing GoEmotions labels
+    4. Generate word clouds
+    5. Generate time-series visualizations
+    6. Create summary report
     """
     print("=" * 60)
     print(" EMOTION VISUALIZATION PIPELINE")
@@ -903,23 +805,13 @@ def run_pipeline(
         # return
         raise SystemExit(1)
 
-    # Step 3: Load emotion model only if any dataset is missing labels.
-    needs_classification = any("emotion_label" not in df.columns for df in datasets.values())
-    if needs_classification:
-        log.info("[3/7] loading emotion detection model")
-        emotion_classifier, device_name = load_emotion_model()
-        log.info("  model loaded on %s", device_name)
-    else:
-        log.info("[3/7] all datasets already carry emotion_label; skipping model load")
-        emotion_classifier = None
+    # Step 3: Validate labels generated by the main emotion-classification pipeline.
+    log.info("[3/6] validating existing GoEmotions labels")
+    datasets = add_emotions_to_datasets(datasets)
+    log.info("  emotion-label validation complete")
 
-    # Step 4: Detect emotions
-    log.info("[4/7] detecting emotions")
-    datasets = add_emotions_to_datasets(datasets, emotion_classifier)
-    log.info("  emotion detection complete")
-
-    # Step 5: Generate word clouds
-    print("\n[5/7] Generating word clouds...")
+    # Step 4: Generate word clouds
+    print("\n[4/6] Generating word clouds...")
     wordcloud_dir = directories["wordclouds"]
     all_wordcloud_files = []
 
@@ -932,8 +824,8 @@ def run_pipeline(
 
     print(f"  Generated {len(all_wordcloud_files)} word cloud files")
 
-    # Step 6: Generate time-series
-    print("\n[6/7] Generating time-series visualizations...")
+    # Step 5: Generate time-series
+    print("\n[5/6] Generating time-series visualizations...")
     timeseries_dir = directories["timeseries"]
     all_timeseries_files = []
 
@@ -944,8 +836,8 @@ def run_pipeline(
 
     print(f"  Generated {len(all_timeseries_files)} time-series files")
 
-    # Step 7: Create summary report
-    print("\n[7/7] Creating summary report...")
+    # Step 6: Create summary report
+    print("\n[6/6] Creating summary report...")
     summary_path = create_summary_report(datasets, directories["emotions"], dry_run=dry_run)
     if not dry_run:
         print(f"  Summary report saved: {summary_path}")
