@@ -131,5 +131,9 @@ def resolve_model_assignment(
             f"No model assigned to task '{task}' "
             f"for dataset '{dataset}', and no default exists."
         )
-
-    return get_model_config(model_name, registry)
+    """
+    Return the assignment *name* (the YAML value under ``assignments[task][dataset]``), not the resolved config dict.
+    Callers like ``load_models`` use this as a cache key and then look up ``registry["models"][name]`` themselves; returning the config
+    dict made the key unhashable and broke that lookup.
+    """
+    return model_name  # used to be get_model_config(model_name, registry)

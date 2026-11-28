@@ -15,6 +15,7 @@ em = pytest.importorskip(
     "src.climatelens.emotion_classification.pipeline", reason="heavy ML deps not installed"
 )
 
+
 def make_spec(csv_path):
     return SimpleNamespace(
         name="test_dataset",
