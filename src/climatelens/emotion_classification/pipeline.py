@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import random
 import sys
 from pathlib import Path
 from typing import Dict, Optional
 
 import pandas as pd
-import random
 
+from climatelens.emotion_classification.inference import emotion_analysis
+from climatelens.emotion_classification.model_loader import choose_emotion_model, load_models
 from climatelens.utils.checkpointing import (
     clear_checkpoint,
     get_checkpoint_path,
@@ -16,9 +18,6 @@ from climatelens.utils.checkpointing import (
     restore_output,
     save_checkpoint,
 )
-
-from climatelens.emotion_classification.inference import emotion_analysis
-from climatelens.emotion_classification.model_loader import choose_emotion_model, load_models
 from climatelens.utils.io_helpers import (  # noqa: E402
     safe_savefig,
     safe_write_csv,
@@ -34,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # not sure if this is 
 
 CHUNK_SIZE = 50_000
 
+
 def _pick_source_dir(runtime) -> Path:
     """Prefer preprocessed data; fall back to raw with a warning."""
     processed = runtime.processed_data_dir
@@ -45,7 +45,6 @@ def _pick_source_dir(runtime) -> Path:
         runtime.data_dir,
     )
     return runtime.data_dir
-
 
 
 def _process_one(
@@ -77,9 +76,7 @@ def _process_one(
 
     if sample_size is None:
         if output_path is None:
-            raise ValueError(
-                "output_path is required when processing the full dataset"
-            )
+            raise ValueError("output_path is required when processing the full dataset")
 
         if checkpoint_every <= 0:
             raise ValueError("checkpoint_every must be greater than zero")
@@ -110,8 +107,7 @@ def _process_one(
         if checkpoint is not None:
             resume_row = int(checkpoint["next_source_row"])
             emotion_counts = {
-                str(label): int(count)
-                for label, count in checkpoint["emotion_counts"].items()
+                str(label): int(count) for label, count in checkpoint["emotion_counts"].items()
             }
 
             processed_count = sum(emotion_counts.values())
@@ -170,9 +166,7 @@ def _process_one(
 
         # Remove missing and empty text records.
         chunk = chunk.dropna(subset=[text_col])
-        chunk = chunk[
-            chunk[text_col].astype(str).str.strip().ne("")
-        ]
+        chunk = chunk[chunk[text_col].astype(str).str.strip().ne("")]
 
         if chunk.empty:
             # Even chunks without valid text must count toward source progress.
@@ -231,16 +225,12 @@ def _process_one(
         chunk_counts = processed["emotion_label"].value_counts()
 
         for label, count in chunk_counts.items():
-            emotion_counts[label] = (
-                emotion_counts.get(label, 0) + int(count)
-            )
+            emotion_counts[label] = emotion_counts.get(label, 0) + int(count)
 
         processed_count += len(processed)
 
         # Write the classified chunk.
-        output_exists = (
-            output_path.exists() and output_path.stat().st_size > 0
-        )
+        output_exists = output_path.exists() and output_path.stat().st_size > 0
 
         processed.to_csv(
             output_path,
@@ -291,8 +281,7 @@ def _process_one(
             )
 
         emotion_counts = {
-            str(label): int(count)
-            for label, count in df["emotion_label"].value_counts().items()
+            str(label): int(count) for label, count in df["emotion_label"].value_counts().items()
         }
 
         return df, emotion_counts

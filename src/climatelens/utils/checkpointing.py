@@ -7,9 +7,7 @@ from typing import Any, Dict, Optional
 
 def get_checkpoint_path(output_path: Path) -> Path:
     # Return the checkpoint path associated with an output file.
-    return output_path.with_name(
-        f"{output_path.stem}.checkpoint.json"
-    )
+    return output_path.with_name(f"{output_path.stem}.checkpoint.json")
 
 
 def get_source_metadata(source_path: Path) -> Dict[str, Any]:
@@ -78,9 +76,7 @@ def save_checkpoint(
 
     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
 
-    temporary_path = checkpoint_path.with_suffix(
-        checkpoint_path.suffix + ".tmp"
-    )
+    temporary_path = checkpoint_path.with_suffix(checkpoint_path.suffix + ".tmp")
 
     with temporary_path.open("w", encoding="utf-8") as file:
         json.dump(checkpoint, file, indent=2)
