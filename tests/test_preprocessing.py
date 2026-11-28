@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import importlib.util
+
 import pytest
 
+if importlib.util.find_spec("en_core_web_sm") is None:
+    pytest.skip("spaCy model en_core_web_sm not installed", allow_module_level=True)
+
 import src.climatelens.preprocessing.data_preprocessing as dp
+
+pytest.importorskip("en_core_web_sm", reason="spaCy model not installed")
 
 
 @pytest.fixture(scope="module")
