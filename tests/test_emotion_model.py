@@ -9,16 +9,16 @@ import pytest
 pytest.importorskip("torch")
 pytest.importorskip("transformers")
 em = pytest.importorskip(
-    "src.climatelens.nlp_pipeline.emotion_classification", reason="heavy ML deps not installed"
+    "src.climatelens.emotion_classification.pipeline", reason="heavy ML deps not installed"
 )
 
 
 @pytest.fixture
 def models():
     return {
-        "emotion_default": MagicMock(),
-        "emotion_twitter": MagicMock(),
-        "emotion_reddit": MagicMock(),
+        "default": MagicMock(),
+        "twitter": MagicMock(),
+        "reddit": MagicMock(),
     }
 
 
@@ -28,12 +28,12 @@ def models():
 
 
 def test_choose_emotion_model_uses_profile(models):
-    assert em.choose_emotion_model("twitter", models) is models["emotion_twitter"]
-    assert em.choose_emotion_model("reddit", models) is models["emotion_reddit"]
+    assert em.choose_emotion_model("twitter", models) is models["twitter"]
+    assert em.choose_emotion_model("reddit", models) is models["reddit"]
 
 
 def test_choose_emotion_model_falls_back_to_default():
-    models = {"emotion_default": "default"}
+    models = {"default": "default"}
 
     assert em.choose_emotion_model("unknown", models) == "default"
 
@@ -45,7 +45,7 @@ def test_load_models_loads_unique_profiles(monkeypatch):
 
     result = em.load_models(["twitter", "reddit", "twitter"])
 
-    assert set(result) == {"emotion_default", "emotion_twitter", "emotion_reddit"}
+    assert set(result) == {"default", "twitter", "reddit"}
     assert pipeline.call_count == 3
 
 
@@ -187,7 +187,7 @@ def test_process_one_uses_dataset_text_column(tmp_path, models, monkeypatch):
     assert result is expected
     assert analysis.call_args.kwargs["text_col"] == "body"
     assert analysis.call_args.kwargs["multi"] is True
-    assert analysis.call_args.args[1] is models["emotion_reddit"]
+    assert analysis.call_args.args[1] is models["reddit"]
 
 
 def test_process_one_skips_missing_text_column(tmp_path, models, monkeypatch):
