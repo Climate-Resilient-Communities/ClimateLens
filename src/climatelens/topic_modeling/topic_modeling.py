@@ -47,6 +47,17 @@ DATASET_PARAMS: Dict[str, Dict[str, Any]] = {
 }
 
 
+def _select_params(dataset_name: str, profile: Optional[str] = None) -> Dict[str, Any]:
+    if profile is not None:
+        return DATASET_PARAMS[profile]
+    if dataset_name in DATASET_PARAMS:
+        return DATASET_PARAMS[dataset_name]
+    for key in DATASET_PARAMS:
+        if key in dataset_name:
+            return DATASET_PARAMS[key]
+    return DATASET_PARAMS["reddit_small"]
+
+
 def create_submodels(
     params: Optional[Dict[str, Any]] = None,
 ) -> Tuple[CountVectorizer, UMAP, HDBSCAN, MaximalMarginalRelevance]:

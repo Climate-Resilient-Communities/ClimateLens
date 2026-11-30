@@ -27,8 +27,8 @@ def test_select_params_prefers_explicit_profile(tm):
     assert tm._select_params("whatever", profile="twitter") is tm.DATASET_PARAMS["twitter"]
 
 
-def test_select_params_falls_back_to_default(tm):
-    assert tm._select_params("novel_dataset") is tm.DATASET_PARAMS["default"]
+def test_select_params_falls_back_to_default(tm):  # reddit_small is the fallback
+    assert tm._select_params("novel_dataset") is tm.DATASET_PARAMS["reddit_small"]
 
 
 def test_select_params_substring_fallback(tm):
