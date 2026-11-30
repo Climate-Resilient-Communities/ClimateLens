@@ -5,13 +5,9 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-# Assumes src/climatelens/models/emotion_classification.py.
-# Adjust this import if the module is stored elsewhere.
-import climatelens.emotion_classification.pipeline as emotion_module
-
 pytest.importorskip("torch")
 pytest.importorskip("transformers")
-em = pytest.importorskip(
+emotion_module = pytest.importorskip(
     "src.climatelens.emotion_classification.pipeline", reason="heavy ML deps not installed"
 )
 
