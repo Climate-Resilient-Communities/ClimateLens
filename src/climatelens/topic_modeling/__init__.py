@@ -6,7 +6,6 @@ from .topic_modeling import (
     save_dataframe_inplace,
 )
 
-# wherever these actually live — substitute the real filenames
 from .dynamic_topic_modeling import calculate_optimal_bins, prepare_timestamps
 
 __all__ = [
