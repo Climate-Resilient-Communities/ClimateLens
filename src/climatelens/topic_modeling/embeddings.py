@@ -8,9 +8,7 @@ from climatelens.utils.model_registry import load_registry, resolve_model_assign
 
 registry = load_registry()
 
-model_key = resolve_model_assignment(
-    task="topic_modeling", dataset="reddit", registry=registry
-)
+model_key = resolve_model_assignment(task="topic_modeling", dataset="reddit", registry=registry)
 model_config = registry["models"][model_key]
 
 embedding_model = SentenceTransformer(model_config["model_id"], revision=model_config["revision"])
