@@ -21,7 +21,7 @@ def _load_pipelines() -> Tuple[Callable[..., int], Callable[..., None]]:
     (and the CLI tests) work without the heavy ML stack installed. It also
     gives the tests a single seam to patch.
     """
-    from climatelens.topic_modeling.emotion_classification import run_emotion_pipeline
+    from climatelens.emotion_classification.pipeline import run_emotion_pipeline
     from climatelens.visualizations.emotion_visualization import (
         run_pipeline as run_visualization_pipeline,
     )
