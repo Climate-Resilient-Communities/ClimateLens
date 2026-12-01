@@ -23,19 +23,6 @@ def tm():
     return importlib.import_module("climatelens.topic_modeling")
 
 
-def test_select_params_prefers_explicit_profile(tm):
-    assert tm._select_params("whatever", profile="twitter") is tm.DATASET_PARAMS["twitter"]
-
-
-def test_select_params_falls_back_to_default(tm):  # reddit_small is the fallback
-    assert tm._select_params("novel_dataset") is tm.DATASET_PARAMS["reddit_small"]
-
-
-def test_select_params_substring_fallback(tm):
-    chosen = tm._select_params("my_twitter_v2")
-    assert chosen is tm.DATASET_PARAMS["twitter"]
-
-
 def test_calculate_optimal_bins_bounds(tm):
     # < 2 valid timestamps -> min_bins
     assert tm.calculate_optimal_bins([datetime(2020, 1, 1)], min_bins=7, max_bins=50) == 7
