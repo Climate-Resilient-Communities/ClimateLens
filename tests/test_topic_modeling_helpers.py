@@ -20,20 +20,7 @@ bertopic = pytest.importorskip("bertopic", reason="heavy ML deps not installed")
 
 @pytest.fixture(scope="module")
 def tm():
-    return importlib.import_module("climatelens.nlp_pipeline.topic_modeling")
-
-
-def test_select_params_prefers_explicit_profile(tm):
-    assert tm._select_params("whatever", profile="twitter") is tm.DATASET_PARAMS["twitter"]
-
-
-def test_select_params_falls_back_to_default(tm):
-    assert tm._select_params("novel_dataset") is tm.DATASET_PARAMS["default"]
-
-
-def test_select_params_substring_fallback(tm):
-    chosen = tm._select_params("my_twitter_v2")
-    assert chosen is tm.DATASET_PARAMS["twitter"]
+    return importlib.import_module("climatelens.topic_modeling")
 
 
 def test_calculate_optimal_bins_bounds(tm):

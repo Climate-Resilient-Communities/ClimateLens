@@ -1,15 +1,9 @@
+
 # ClimateLens Model Registry
 
 # Central registry for pretrained models used throughout the NLP pipeline.
 # All production model revisions should be pinned to immutable Hugging Face
 # Hub commit SHAs.
-
-# Fields:
-#   model_id: Hugging Face Hub repository identifier
-#   revision: Full, immutable commit SHA
-#   task: Model's intended NLP task
-#   loader: Python library/interface used to load the model
-#   config: Loader-specific configuration
 
 models:
 
@@ -31,15 +25,6 @@ models:
   # EMOTION CLASSIFICATION
   # ============================================================
 
-  emotion_twitter_english:
-    model_id: "boltuix/bert-emotion"
-    revision: "a12a279c417b37ab5602cd22c3bdee80a378c4dd"
-    task: text-classification
-    loader: transformers
-    config:
-      use_safetensors: true
-      num_labels: 13
-
   emotion_reddit_english:
     model_id: "SamLowe/roberta-base-go_emotions"
     revision: "d75048347613a25d77de8cf6412eaae9fa7b26be"
@@ -49,18 +34,35 @@ models:
       use_safetensors: true
       multi_label: true
       num_labels: 28
-
-  # General English emotion model; retain only if used elsewhere
-  # or if selected for future experiments.
-  emotion_english_distilroberta:
-    model_id: "j-hartmann/emotion-english-distilroberta-base"
-    revision: "eb638c8cb46dc3911880526b1d7f2f0e43da5180"
-    task: text-classification
-    loader: transformers
-    config:
-      use_safetensors: true
-      num_labels: 7
-
+      labels:
+        - admiration
+        - amusement
+        - anger
+        - annoyance
+        - approval
+        - caring
+        - confusion
+        - curiosity
+        - desire
+        - disappointment
+        - disapproval
+        - disgust
+        - embarrassment
+        - excitement
+        - fear
+        - gratitude
+        - grief
+        - joy
+        - love
+        - nervousness
+        - optimism
+        - pride
+        - realization
+        - relief
+        - remorse
+        - sadness
+        - surprise
+        - neutral
 
 # ==============================================================
 # DATASET-TO-MODEL ASSIGNMENTS
@@ -76,4 +78,4 @@ assignments:
   emotion:
     default: emotion_reddit_english
     reddit: emotion_reddit_english
-    twitter: emotion_twitter_english
+    twitter: emotion_reddit_english

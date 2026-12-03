@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 load_dotenv()
 data_dir, code_dir = os.getenv("DATA_DIR"), os.getenv("CODE_DIR")
 
-from climatelens.nlp_pipeline import topic_modeling as tm
+from climatelens.topic_modeling import topic_modeling as tm
 from climatelens.utils import create_directories, process_datasets
 
 parameters = tm.DATASET_PARAMS
@@ -13,9 +13,9 @@ bert_model = tm.bert_model
 save_dataframe = tm.save_dataframe_inplace
 save_model = tm.save_and_reload_model
 
-from climatelens.nlp_pipeline.dynamic_topic_modeling import run_dynamic_topic_modeling
-from climatelens.nlp_pipeline.embeddings import compute_embeddings
-from climatelens.nlp_pipeline.postprocessing import (
+from climatelens.topic_modeling.dynamic_topic_modeling import run_dynamic_topic_modeling
+from climatelens.topic_modeling.embeddings import compute_embeddings
+from climatelens.topic_modeling.postprocessing import (
     annotate_data,
     process_topic_merges,
     update_model,

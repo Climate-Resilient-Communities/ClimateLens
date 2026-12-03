@@ -146,7 +146,8 @@ ClimateLens/
 │        ├── preprocessing/         # Data cleaning pipelines
 │        ├── models/                # ML models and classifiers
 │           └── LDA/                # Baseline LDA topic modeling implementation
-│        ├── nlp_pipeline/          # Topic modeling implementations
+│        ├── topic_modeling/        # Topic modeling implementations
+│        ├── emotion_classification/  # Emotion classification implementations
 │        ├── evaluation/            # Metrics and evaluation logic
 │        ├── visualizations/        # Visualization code
 │        └── utils/                 # Shared pipeline utilities

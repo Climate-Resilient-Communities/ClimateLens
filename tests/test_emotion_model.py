@@ -9,16 +9,18 @@ import pytest
 pytest.importorskip("torch")
 pytest.importorskip("transformers")
 em = pytest.importorskip(
-    "src.climatelens.nlp_pipeline.emotion_classification", reason="heavy ML deps not installed"
+    "src.climatelens.emotion_classification.pipeline", reason="heavy ML deps not installed"
 )
+
+from src.climatelens.emotion_classification import model_loader as ml
 
 
 @pytest.fixture
 def models():
     return {
-        "emotion_default": MagicMock(),
-        "emotion_twitter": MagicMock(),
-        "emotion_reddit": MagicMock(),
+        "default": MagicMock(),
+        "twitter": MagicMock(),
+        "reddit": MagicMock(),
     }
 
 
@@ -28,25 +30,25 @@ def models():
 
 
 def test_choose_emotion_model_uses_profile(models):
-    assert em.choose_emotion_model("twitter", models) is models["emotion_twitter"]
-    assert em.choose_emotion_model("reddit", models) is models["emotion_reddit"]
+    assert em.choose_emotion_model("twitter", models) is models["twitter"]
+    assert em.choose_emotion_model("reddit", models) is models["reddit"]
 
 
 def test_choose_emotion_model_falls_back_to_default():
-    models = {"emotion_default": "default"}
+    models = {"default": "default"}
 
     assert em.choose_emotion_model("unknown", models) == "default"
 
 
 def test_load_models_loads_unique_profiles(monkeypatch):
     pipeline = MagicMock(return_value=MagicMock())
-    monkeypatch.setattr(em, "pipeline", pipeline)
-    monkeypatch.setattr(em.torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(ml, "pipeline", pipeline)
+    monkeypatch.setattr(ml.torch.cuda, "is_available", lambda: False)
 
-    result = em.load_models(["twitter", "reddit", "twitter"])
+    result = ml.load_models(["twitter", "reddit", "twitter"])
 
-    assert set(result) == {"emotion_default", "emotion_twitter", "emotion_reddit"}
-    assert pipeline.call_count == 3
+    assert set(result) == {"default", "twitter", "reddit"}
+    assert pipeline.call_count == 1
 
 
 # ------------------------------------------------------------------
@@ -178,16 +180,16 @@ def test_process_one_uses_dataset_text_column(tmp_path, models, monkeypatch):
         emotion_profile="reddit",
     )
 
-    expected = pd.DataFrame({"body": ["Climate post"]})
+    expected = pd.DataFrame({"body": ["Climate post"], "emotion_label": ["neutral"]})
     analysis = MagicMock(return_value=expected)
     monkeypatch.setattr(em, "emotion_analysis", analysis)
 
-    result = em._process_one(spec, models)
+    df, counts = em._process_one(spec, models, sample_size=10)  # ← sample mode
 
-    assert result is expected
+    assert df is expected
     assert analysis.call_args.kwargs["text_col"] == "body"
     assert analysis.call_args.kwargs["multi"] is True
-    assert analysis.call_args.args[1] is models["emotion_reddit"]
+    assert analysis.call_args.args[1] is models["reddit"]  # ← profile key
 
 
 def test_process_one_skips_missing_text_column(tmp_path, models, monkeypatch):
@@ -205,7 +207,10 @@ def test_process_one_skips_missing_text_column(tmp_path, models, monkeypatch):
     analysis = MagicMock()
     monkeypatch.setattr(em, "emotion_analysis", analysis)
 
-    assert em._process_one(spec, models) is None
+    df, counts = em._process_one(spec, models, sample_size=10)
+
+    assert df is None
+    assert counts == {}
     analysis.assert_not_called()
 
 
@@ -221,11 +226,13 @@ def test_process_one_retries_single_label_after_type_error(tmp_path, models, mon
         emotion_profile="reddit",
     )
 
-    expected = pd.DataFrame({"body": ["Climate post"]})
+    expected = pd.DataFrame({"body": ["Climate post"], "emotion_label": ["neutral"]})
     analysis = MagicMock(side_effect=[TypeError("multi unsupported"), expected])
     monkeypatch.setattr(em, "emotion_analysis", analysis)
 
-    assert em._process_one(spec, models) is expected
+    df, counts = em._process_one(spec, models, sample_size=10)
+
+    assert df is expected
     assert analysis.call_count == 2
     assert analysis.call_args_list[0].kwargs["multi"] is True
     assert analysis.call_args_list[1].kwargs["multi"] is False

@@ -13,13 +13,19 @@ committed in ``data/`` and asserts:
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
+if importlib.util.find_spec("en_core_web_sm") is None:
+    pytest.skip("spaCy model en_core_web_sm not installed", allow_module_level=True)
+
 import src.climatelens.preprocessing.data_preprocessing as dp
 from config import dataset_registry as ds_mod
+
+pytest.importorskip("en_core_web_sm", reason="spaCy model not installed")
 
 
 def _hash(path: Path) -> str:

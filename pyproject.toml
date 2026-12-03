@@ -52,7 +52,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Transformer / clustering stack. Needed by nlp_pipeline and the emotion stages.
+# Transformer / clustering stack. Needed by topic modeling and the emotion stages.
 ml = [
     "torch==2.2.2",
     "sentence-transformers==3.0.1",
