@@ -63,6 +63,7 @@ ml = [
     "hdbscan==0.8.40",
     "bertopic==0.16.4",
     "pynndescent==0.5.13",
+    "cohere==7.3.2",
 ]
 
 # Baseline LDA topic modeling (src/climatelens/models/LDA).
